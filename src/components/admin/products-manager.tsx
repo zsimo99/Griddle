@@ -129,7 +129,7 @@ export function ProductsManager({
             id="cat-filter"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className={`${inputClass} min-h-11 w-auto border-transparent bg-paper pr-9`}
+            className={`${inputClass.replace("w-full ", "")} min-h-11 border-transparent bg-paper pr-9`}
           >
             <option value="all">All categories</option>
             {categories.map((c) => (
@@ -141,7 +141,7 @@ export function ProductsManager({
             id="sort"
             value={sort}
             onChange={(e) => setSort(e.target.value as SortKey)}
-            className={`${inputClass} min-h-11 w-auto border-transparent bg-paper pr-9`}
+            className={`${inputClass.replace("w-full ", "")} min-h-11 border-transparent bg-paper pr-9`}
           >
             <option value="newest">Newest first</option>
             <option value="name">Name A–Z</option>
