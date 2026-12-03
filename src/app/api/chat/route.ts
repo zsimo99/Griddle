@@ -6,6 +6,26 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const MAX_MESSAGES = 20;
 const MAX_MESSAGE_CHARS = 1000;
 
+/**
+ * Free models share rate limits with every other free user, so a single one is
+ * often "temporarily rate-limited upstream". We try each model in turn until one answers.
+ * OPENROUTER_MODEL may be a single id or a comma-separated list; it is tried first.
+ */
+const FALLBACK_MODELS = [
+  "nvidia/nemotron-3.5-lightning:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "google/gemma-4-31b-it:free",
+  "openrouter/free",
+];
+
+function modelsToTry(): string[] {
+  const configured = (process.env.OPENROUTER_MODEL ?? "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return [...new Set([...configured, ...FALLBACK_MODELS])];
+}
+
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 function parseMessages(body: unknown): ChatMessage[] | null {
@@ -84,27 +104,38 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid messages" }, { status: 400 });
   }
 
-  const upstream = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      "X-Title": RESTAURANT.name,
-    },
-    body: JSON.stringify({
-      model: process.env.OPENROUTER_MODEL || "openrouter/free",
-      stream: true,
-      max_tokens: 600,
-      temperature: 0.4,
-      messages: [{ role: "system", content: await buildSystemPrompt() }, ...messages],
-    }),
-    signal: request.signal,
-  });
+  const chat = [{ role: "system", content: await buildSystemPrompt() }, ...messages];
 
-  if (!upstream.ok || !upstream.body) {
+  let upstream: Response | null = null;
+  for (const model of modelsToTry()) {
+    upstream = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "X-Title": RESTAURANT.name,
+      },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        max_tokens: 600,
+        temperature: 0.4,
+        // Some free models (e.g. Nemotron) otherwise spend the whole budget on hidden reasoning.
+        reasoning: { enabled: false },
+        messages: chat,
+      }),
+      signal: request.signal,
+    });
+    if (upstream.ok && upstream.body) break;
+
     const detail = await upstream.text().catch(() => "");
-    console.error("OpenRouter error", upstream.status, detail.slice(0, 500));
-    const status = upstream.status === 429 ? 429 : 502;
+    console.error(`OpenRouter error (${model})`, upstream.status, detail.slice(0, 300));
+    // Bad key or no credits: other models won't help.
+    if (upstream.status === 401 || upstream.status === 402) break;
+  }
+
+  if (!upstream || !upstream.ok || !upstream.body) {
+    const status = upstream?.status === 429 ? 429 : 502;
     return Response.json(
       { error: status === 429 ? "The assistant is busy, please try again in a moment." : "The assistant is unavailable right now." },
       { status }
