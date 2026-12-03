@@ -12,15 +12,15 @@ export function StoryButton() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="group inline-flex min-h-12 items-center gap-3 rounded-full pr-3 text-sm font-semibold text-white transition hover:text-[#ff8533]"
+        className="group inline-flex min-h-12 items-center gap-3 rounded-full border border-white/25 py-1 pr-6 pl-1 text-sm font-semibold text-white transition hover:border-white/60 hover:bg-white/5"
       >
-        <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/30 bg-white/[0.04] transition group-hover:border-[#f2741f] group-hover:bg-[#f2741f]/15">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink transition group-hover:bg-brand">
           <Play
             className="h-3.5 w-3.5 translate-x-0.5 fill-current"
             aria-hidden="true"
           />
         </span>
-        <span>Watch Our Story</span>
+        <span>Our story</span>
       </button>
 
       <ModalDialog

@@ -2,7 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { getDb } from "./db";
+import { db } from "./db";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   ADMIN_COOKIE,
@@ -22,30 +22,32 @@ interface AdminRow {
   password_hash: string;
 }
 
-/* ---------------- Login rate limiting (in-memory, per key) ---------------- */
+/* ---------------- Login rate limiting (stored in Postgres, shared by all instances) ---------------- */
 
 const MAX_ATTEMPTS = 5;
-const WINDOW_MS = 15 * 60 * 1000;
-const attempts = new Map<string, { count: number; resetAt: number }>();
+const WINDOW_MINUTES = 15;
 
-function isRateLimited(key: string): boolean {
-  const entry = attempts.get(key);
-  if (!entry) return false;
-  if (Date.now() > entry.resetAt) {
-    attempts.delete(key);
-    return false;
-  }
-  return entry.count >= MAX_ATTEMPTS;
+async function isRateLimited(key: string): Promise<boolean> {
+  const sql = await db();
+  const rows = (await sql`
+    SELECT count FROM login_attempts WHERE key = ${key} AND reset_at > now()`) as { count: number }[];
+  return (rows[0]?.count ?? 0) >= MAX_ATTEMPTS;
 }
 
-function recordFailure(key: string) {
-  const now = Date.now();
-  const entry = attempts.get(key);
-  if (!entry || now > entry.resetAt) {
-    attempts.set(key, { count: 1, resetAt: now + WINDOW_MS });
-  } else {
-    entry.count += 1;
-  }
+async function recordFailure(keys: string[]) {
+  const sql = await db();
+  await sql.transaction(
+    keys.map(
+      (key) => sql`
+        INSERT INTO login_attempts (key, count, reset_at)
+        VALUES (${key}, 1, now() + make_interval(mins => ${WINDOW_MINUTES}))
+        ON CONFLICT (key) DO UPDATE SET
+          count    = CASE WHEN login_attempts.reset_at <= now() THEN 1 ELSE login_attempts.count + 1 END,
+          reset_at = CASE WHEN login_attempts.reset_at <= now()
+                          THEN now() + make_interval(mins => ${WINDOW_MINUTES})
+                          ELSE login_attempts.reset_at END`
+    )
+  );
 }
 
 /* ---------------- Credentials ---------------- */
@@ -60,25 +62,28 @@ export async function authenticateAdmin(
   clientKey: string
 ): Promise<LoginResult> {
   const rateKey = `${clientKey}:${username.toLowerCase()}`;
-  if (isRateLimited(rateKey) || isRateLimited(clientKey)) {
+  const ipKey = `ip:${clientKey}`;
+  if ((await isRateLimited(rateKey)) || (await isRateLimited(ipKey))) {
     return { ok: false, error: "Too many attempts. Please wait 15 minutes and try again." };
   }
 
-  const row = getDb()
-    .prepare("SELECT id, username, password_hash FROM admins WHERE username = ?")
-    .get(username) as AdminRow | undefined;
+  const sql = await db();
+  const rows = (await sql`
+    SELECT id, username, password_hash FROM admins WHERE lower(username) = lower(${username})`) as AdminRow[];
+  const row = rows[0];
 
   // Always run a hash comparison so response time doesn't reveal valid usernames.
   const valid = verifyPassword(password, row?.password_hash ?? DUMMY_HASH) && !!row;
 
   if (!valid || !row) {
-    recordFailure(rateKey);
-    recordFailure(clientKey);
+    await recordFailure([rateKey, ipKey]);
     return { ok: false, error: "Invalid username or password." };
   }
 
-  attempts.delete(rateKey);
-  getDb().prepare("UPDATE admins SET last_login_at = datetime('now') WHERE id = ?").run(row.id);
+  await sql.transaction([
+    sql`DELETE FROM login_attempts WHERE key = ${rateKey} OR reset_at <= now()`,
+    sql`UPDATE admins SET last_login_at = now() WHERE id = ${row.id}`,
+  ]);
 
   const admin = { id: row.id, username: row.username };
   return { ok: true, token: await signAccessToken(admin), admin };
@@ -106,10 +111,11 @@ async function sessionFromToken(token: string | undefined): Promise<AdminSession
   const payload = await verifyAccessToken(token);
   if (!payload) return null;
   // Make sure the admin still exists (lets you revoke access by deleting the row).
-  const row = getDb()
-    .prepare("SELECT id, username FROM admins WHERE id = ?")
-    .get(Number(payload.sub)) as AdminSession | undefined;
-  return row ?? null;
+  const adminId = Number(payload.sub);
+  if (!Number.isInteger(adminId)) return null;
+  const sql = await db();
+  const rows = (await sql`SELECT id, username FROM admins WHERE id = ${adminId}`) as AdminSession[];
+  return rows[0] ?? null;
 }
 
 /** Reads the admin session from the httpOnly cookie. Memoized per request. */

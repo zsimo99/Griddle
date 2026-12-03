@@ -1,16 +1,24 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Search, Sparkles, Tag, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { getProductPricing } from "@/lib/pricing";
 import type { Category, Product } from "@/lib/types";
-import { CategoryIcon } from "./icons";
+import { Container } from "./container";
 import { ProductCard } from "./product-card";
 
 interface MenuCatalogProps {
   categories: Category[];
   products: Product[];
   initialCategorySlug?: string;
+}
+
+function pillClass(active: boolean) {
+  return `inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-medium transition ${
+    active
+      ? "border-white bg-white text-ink"
+      : "border-line text-zinc-300 hover:border-zinc-500 hover:text-white"
+  }`;
 }
 
 export function MenuCatalog({
@@ -28,258 +36,179 @@ export function MenuCatalog({
 
   const normalizedQuery = query.trim().toLowerCase();
 
-  const groupedSections = useMemo(() => {
-    const visibleCategories =
-      selectedSlug === "all"
-        ? categories
-        : categories.filter((c) => c.slug === selectedSlug);
+  const sections = useMemo(() => {
+    const visible =
+      selectedSlug === "all" ? categories : categories.filter((c) => c.slug === selectedSlug);
 
-    return visibleCategories
+    return visible
       .map((category) => {
         const items = products.filter((product) => {
           if (product.categoryId !== category.id) return false;
-          if (normalizedQuery) {
-            const matchesText =
-              product.name.toLowerCase().includes(normalizedQuery) ||
-              product.description.toLowerCase().includes(normalizedQuery) ||
-              category.name.toLowerCase().includes(normalizedQuery);
-            if (!matchesText) return false;
+          if (
+            normalizedQuery &&
+            !`${product.name} ${product.description} ${category.name}`
+              .toLowerCase()
+              .includes(normalizedQuery)
+          ) {
+            return false;
           }
-          if (onlyDeals) {
-            const pricing = getProductPricing(product, category);
-            if (!pricing.hasDiscount) return false;
-          }
+          if (onlyDeals && !getProductPricing(product, category).hasDiscount) return false;
           return true;
         });
-
         return { category, items };
       })
-      .filter((section) => section.items.length > 0);
+      .filter((s) => s.items.length > 0);
   }, [categories, products, selectedSlug, normalizedQuery, onlyDeals]);
 
-  const totalDealsCount = useMemo(() => {
-    const catMap = new Map(categories.map((c) => [c.id, c]));
-    return products.filter(
-      (p) => getProductPricing(p, catMap.get(p.categoryId)).hasDiscount
-    ).length;
+  const dealsCount = useMemo(() => {
+    const map = new Map(categories.map((c) => [c.id, c]));
+    return products.filter((p) => getProductPricing(p, map.get(p.categoryId)).hasDiscount).length;
   }, [categories, products]);
 
+  const resetFilters = () => {
+    setSelectedSlug("all");
+    setQuery("");
+    setOnlyDeals(false);
+  };
+
   return (
-    <div className="space-y-10">
-      {/* Search & Filter Controls */}
-      <div className="rounded-2xl border border-[#24242c] bg-[#131317] p-4 sm:p-6">
-        <search>
-          <form
-            onSubmit={(e) => e.preventDefault()}
-            className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between"
+    <>
+      {/* Sticky filter bar */}
+      <div className="sticky top-20 z-30 border-b border-line bg-ink/90 backdrop-blur-md">
+        <Container className="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:gap-6">
+          <div
+            role="group"
+            aria-label="Filter by category"
+            className="-mx-1 flex flex-1 items-center gap-2 overflow-x-auto px-1 pb-1 lg:pb-0 [scrollbar-width:none]"
           >
-            <div className="relative flex-1">
+            <button
+              type="button"
+              aria-pressed={selectedSlug === "all"}
+              onClick={() => setSelectedSlug("all")}
+              className={pillClass(selectedSlug === "all")}
+            >
+              All
+            </button>
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                aria-pressed={selectedSlug === category.slug}
+                onClick={() => setSelectedSlug(category.slug)}
+                className={pillClass(selectedSlug === category.slug)}
+              >
+                {category.name}
+                {category.discountPercent > 0 ? (
+                  <span className="font-mono text-[11px] text-brand">−{category.discountPercent}%</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <search className="relative flex-1 lg:w-72 lg:flex-none">
               <label htmlFor="menu-search" className="sr-only">
-                Search menu items
+                Search the menu
               </label>
               <Search
-                className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#8c8c98]"
+                className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-zinc-500"
                 aria-hidden="true"
               />
               <input
                 id="menu-search"
-                name="q"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search burgers, pizza, loaded fries..."
+                placeholder="Search dishes…"
                 autoCorrect="off"
                 spellCheck={false}
-                className="min-h-12 w-full rounded-xl border border-[#2a2a33] bg-[#0e0e11] pr-10 pl-11 text-base text-white placeholder-[#787884] transition focus:border-[#f2741f]"
+                className="min-h-10 w-full rounded-full border border-line bg-ink-2 pr-10 pl-10 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-brand"
               />
               {query ? (
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  aria-label="Clear search query"
-                  className="absolute top-1/2 right-3 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[#9e9ea8] hover:bg-white/10 hover:text-white"
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               ) : null}
-            </div>
+            </search>
 
-            {totalDealsCount > 0 ? (
+            {dealsCount > 0 ? (
               <button
                 type="button"
                 aria-pressed={onlyDeals}
-                onClick={() => setOnlyDeals((prev) => !prev)}
-                className={`inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition ${
+                onClick={() => setOnlyDeals((v) => !v)}
+                className={`inline-flex min-h-10 shrink-0 items-center rounded-full border px-4 text-sm font-medium transition ${
                   onlyDeals
-                    ? "border-[#f2741f] bg-[#f2741f] text-[#111113]"
-                    : "border-[#2d2d37] bg-[#18181e] text-[#e4e4ec] hover:border-[#f2741f]/50"
+                    ? "border-brand bg-brand text-ink"
+                    : "border-brand/40 text-brand hover:bg-brand/10"
                 }`}
               >
-                <Tag className="h-4 w-4" aria-hidden="true" />
-                <span>On Reduction ({totalDealsCount})</span>
+                Deals ({dealsCount})
               </button>
             ) : null}
-          </form>
-        </search>
-
-        {/* Category Filter Strip */}
-        <div
-          role="group"
-          aria-label="Filter menu by category"
-          className="mt-5 flex items-center gap-2.5 overflow-x-auto pb-1"
-        >
-          <button
-            type="button"
-            aria-pressed={selectedSlug === "all"}
-            onClick={() => setSelectedSlug("all")}
-            className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition ${
-              selectedSlug === "all"
-                ? "border-[#f2741f] bg-[#f2741f] text-[#111113]"
-                : "border-[#2a2a33] bg-[#18181d] text-[#d4d4dc] hover:border-[#3c3c48] hover:text-white"
-            }`}
-          >
-            <span>All Categories</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                selectedSlug === "all"
-                  ? "bg-black/15 text-[#111113]"
-                  : "bg-white/10 text-[#b4b4c0]"
-              }`}
-            >
-              {products.length}
-            </span>
-          </button>
-
-          {categories.map((category) => {
-            const count = products.filter(
-              (p) => p.categoryId === category.id
-            ).length;
-            const active = selectedSlug === category.slug;
-
-            return (
-              <button
-                key={category.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSelectedSlug(category.slug)}
-                className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition ${
-                  active
-                    ? "border-[#f2741f] bg-[#f2741f] text-[#111113]"
-                    : "border-[#2a2a33] bg-[#18181d] text-[#d4d4dc] hover:border-[#3c3c48] hover:text-white"
-                }`}
-              >
-                <CategoryIcon
-                  icon={category.icon}
-                  className={`h-5 w-5 ${
-                    active ? "text-[#111113]" : "text-[#f2741f]"
-                  }`}
-                />
-                <span>{category.name}</span>
-                {category.discountPercent > 0 ? (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
-                      active
-                        ? "bg-[#111113] text-[#ff8533]"
-                        : "bg-[#f2741f]/20 text-[#ff8533]"
-                    }`}
-                  >
-                    -{category.discountPercent}%
-                  </span>
-                ) : (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                      active
-                        ? "bg-black/15 text-[#111113]"
-                        : "bg-white/10 text-[#b4b4c0]"
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+          </div>
+        </Container>
       </div>
 
-      {/* Category-Grouped Sections */}
-      {groupedSections.length === 0 ? (
-        <div className="rounded-2xl border border-[#24242c] bg-[#141417] px-6 py-14 text-center">
-          <p className="text-lg font-bold text-white">No matching dishes found</p>
-          <p className="mt-1 text-sm text-[#9e9ea8]">
-            Try clearing your search or switching back to all categories.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedSlug("all");
-              setQuery("");
-              setOnlyDeals(false);
-            }}
-            className="mt-5 inline-flex min-h-11 items-center justify-center rounded-full bg-[#f2741f] px-6 text-sm font-bold text-[#111113]"
-          >
-            Reset Filters
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-14">
-          {groupedSections.map(({ category, items }) => (
-            <section
-              key={category.id}
-              id={`category-${category.slug}`}
-              aria-labelledby={`heading-${category.slug}`}
-              className="scroll-mt-28"
+      <Container className="py-16 sm:py-20">
+        {sections.length === 0 ? (
+          <div className="rounded-3xl border border-line px-6 py-20 text-center">
+            <p className="font-display text-2xl font-bold text-white">Nothing matches that.</p>
+            <p className="mt-2 text-zinc-400">Try a different search or show all categories.</p>
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mt-6 inline-flex min-h-11 items-center rounded-full bg-brand px-6 text-sm font-semibold text-ink"
             >
-              <div className="flex flex-col justify-between gap-3 border-b border-[#23232b] pb-5 sm:flex-row sm:items-center">
-                <div className="flex items-start gap-3.5">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#f2741f]/30 bg-[#f2741f]/10 text-[#f2741f]">
-                    <CategoryIcon icon={category.icon} className="h-7 w-7" />
-                  </div>
+              Reset filters
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-24">
+            {sections.map(({ category, items }) => (
+              <section
+                key={category.id}
+                id={`category-${category.slug}`}
+                aria-labelledby={`heading-${category.slug}`}
+                className="scroll-mt-40"
+              >
+                <div className="reveal flex flex-wrap items-end justify-between gap-4 border-b border-line pb-6">
                   <div>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h2
-                        id={`heading-${category.slug}`}
-                        className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl"
-                      >
-                        {category.name}
-                      </h2>
-                      <span className="rounded-full border border-[#2a2a33] bg-[#17171c] px-2.5 py-0.5 text-xs font-semibold text-[#a4a4b0]">
-                        {items.length} {items.length === 1 ? "item" : "items"}
-                      </span>
-                    </div>
+                    <p className="font-mono text-[11px] tracking-[0.2em] text-zinc-500 uppercase">
+                      {String(categories.indexOf(category) + 1).padStart(2, "0")} ·{" "}
+                      {items.length} {items.length === 1 ? "item" : "items"}
+                    </p>
+                    <h2
+                      id={`heading-${category.slug}`}
+                      className="mt-2 text-4xl font-extrabold text-white sm:text-5xl"
+                    >
+                      {category.name}
+                    </h2>
                     {category.description ? (
-                      <p className="mt-1 text-sm text-[#9e9ea8]">
-                        {category.description}
-                      </p>
+                      <p className="mt-3 max-w-xl text-zinc-400">{category.description}</p>
                     ) : null}
                   </div>
+                  {category.discountPercent > 0 ? (
+                    <span className="rounded-full bg-brand/10 px-4 py-2 font-mono text-xs text-brand">
+                      −{category.discountPercent}% on all {category.name.toLowerCase()}
+                    </span>
+                  ) : null}
                 </div>
 
-                {category.discountPercent > 0 ? (
-                  <div className="inline-flex self-start items-center gap-2 rounded-full border border-[#f2741f]/40 bg-[#f2741f]/15 px-4 py-2 text-xs font-bold text-[#ff8b3d] sm:self-auto">
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    <span>
-                      Category Reduction: -{category.discountPercent}% off all{" "}
-                      {category.name}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {items.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    category={category}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
-    </div>
+                <div className="reveal-stagger mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {items.map((product) => (
+                    <ProductCard key={product.id} product={product} category={category} />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </Container>
+    </>
   );
 }
-

@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { getDb, insertStoreData, transaction } from "./db";
+import { db, menuInsertQueries } from "./db";
 import { clampDiscount, roundCurrency } from "./pricing";
 import { SEED_DATA } from "./seed-data";
 import type { Category, CategoryIconKey, Product, StoreData } from "./types";
@@ -23,11 +23,11 @@ interface ProductRow {
   id: string;
   name: string;
   description: string;
-  price: number;
+  price: string | number; // NUMERIC comes back as a string
   image: string;
   category_id: string;
   discount_percent: number;
-  is_popular: number;
+  is_popular: boolean;
 }
 
 function toCategory(row: CategoryRow): Category {
@@ -47,11 +47,11 @@ function toProduct(row: ProductRow): Product {
     id: row.id,
     name: row.name,
     description: row.description,
-    price: row.price,
+    price: Number(row.price),
     image: row.image,
     categoryId: row.category_id,
     discountPercent: row.discount_percent,
-    isPopular: row.is_popular === 1,
+    isPopular: row.is_popular,
   };
 }
 
@@ -84,27 +84,31 @@ function slugify(input: string): string {
   return base || `category-${Date.now()}`;
 }
 
-function getCategoryRow(id: string): CategoryRow | undefined {
-  return getDb().prepare("SELECT * FROM categories WHERE id = ?").get(id) as
-    | CategoryRow
-    | undefined;
+async function getCategoryRow(id: string): Promise<CategoryRow | undefined> {
+  const sql = await db();
+  const rows = (await sql`SELECT * FROM categories WHERE id = ${id}`) as CategoryRow[];
+  return rows[0];
 }
 
-function getProductRow(id: string): ProductRow | undefined {
-  return getDb().prepare("SELECT * FROM products WHERE id = ?").get(id) as
-    | ProductRow
-    | undefined;
+async function getProductRow(id: string): Promise<ProductRow | undefined> {
+  const sql = await db();
+  const rows = (await sql`SELECT * FROM products WHERE id = ${id}`) as ProductRow[];
+  return rows[0];
 }
 
 export async function getStoreData(): Promise<StoreData> {
-  const db = getDb();
-  const categories = (
-    db.prepare("SELECT * FROM categories ORDER BY sort_order, name").all() as unknown as CategoryRow[]
-  ).map(toCategory);
-  const products = (
-    db.prepare("SELECT * FROM products ORDER BY created_at, rowid").all() as unknown as ProductRow[]
-  ).map(toProduct);
-  return { categories, products };
+  const sql = await db();
+  const [categoryRows, productRows] = await sql.transaction(
+    [
+      sql`SELECT * FROM categories ORDER BY sort_order, name`,
+      sql`SELECT * FROM products ORDER BY seq`,
+    ],
+    { readOnly: true }
+  );
+  return {
+    categories: (categoryRows as CategoryRow[]).map(toCategory),
+    products: (productRows as ProductRow[]).map(toProduct),
+  };
 }
 
 export async function addCategory(input: {
@@ -113,51 +117,40 @@ export async function addCategory(input: {
   icon?: CategoryIconKey;
   discountPercent?: number;
 }): Promise<Category> {
-  const db = getDb();
+  const sql = await db();
   const trimmedName = input.name?.trim();
   if (!trimmedName) throw new Error("Category name is required.");
 
-  return transaction(db, () => {
-    const baseSlug = slugify(trimmedName);
-    let slug = baseSlug;
-    let suffix = 2;
-    const slugExists = db.prepare("SELECT 1 FROM categories WHERE slug = ?");
-    while (slugExists.get(slug)) {
-      slug = `${baseSlug}-${suffix++}`;
-    }
+  const baseSlug = slugify(trimmedName);
+  const existing = new Set(
+    ((await sql`SELECT slug FROM categories WHERE slug = ${baseSlug} OR slug LIKE ${`${baseSlug}-%`}`) as {
+      slug: string;
+    }[]).map((r) => r.slug)
+  );
+  let slug = baseSlug;
+  for (let suffix = 2; existing.has(slug); suffix++) slug = `${baseSlug}-${suffix}`;
 
-    const { maxOrder } = db
-      .prepare("SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM categories")
-      .get() as { maxOrder: number };
+  const id = `cat-${randomUUID().slice(0, 8)}`;
+  const description =
+    input.description?.trim() || `Freshly prepared ${trimmedName.toLowerCase()} made to order.`;
+  const icon = safeIcon(input.icon) ?? "utensils";
+  const discountPercent = clampDiscount(input.discountPercent ?? 0);
 
-    const category: Category = {
-      id: `cat-${randomUUID().slice(0, 8)}`,
-      slug,
-      name: trimmedName,
-      description:
-        input.description?.trim() ||
-        `Freshly prepared ${trimmedName.toLowerCase()} made to order.`,
-      icon: safeIcon(input.icon) ?? "utensils",
-      discountPercent: clampDiscount(input.discountPercent ?? 0),
-      order: maxOrder + 1,
-    };
-
-    db.prepare(
-      `INSERT INTO categories (id, slug, name, description, icon, discount_percent, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      category.id, category.slug, category.name, category.description,
-      category.icon, category.discountPercent, category.order
-    );
-    return category;
-  });
+  const rows = (await sql`
+    INSERT INTO categories (id, slug, name, description, icon, discount_percent, sort_order)
+    VALUES (
+      ${id}, ${slug}, ${trimmedName}, ${description}, ${icon}, ${discountPercent},
+      (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories)
+    )
+    RETURNING *`) as CategoryRow[];
+  return toCategory(rows[0]);
 }
 
 export async function updateCategory(
   categoryId: string,
   patch: Partial<Pick<Category, "name" | "description" | "icon" | "discountPercent">>
 ): Promise<Category> {
-  const existingRow = getCategoryRow(categoryId);
+  const existingRow = await getCategoryRow(categoryId);
   if (!existingRow) throw new Error("Category not found.");
   const existing = toCategory(existingRow);
 
@@ -173,26 +166,25 @@ export async function updateCategory(
         : existing.discountPercent,
   };
 
-  getDb()
-    .prepare(
-      "UPDATE categories SET name = ?, description = ?, icon = ?, discount_percent = ? WHERE id = ?"
-    )
-    .run(updated.name, updated.description, updated.icon, updated.discountPercent, categoryId);
+  const sql = await db();
+  await sql`
+    UPDATE categories
+       SET name = ${updated.name}, description = ${updated.description},
+           icon = ${updated.icon}, discount_percent = ${updated.discountPercent}
+     WHERE id = ${categoryId}`;
   return updated;
 }
 
 export async function deleteCategory(
   categoryId: string
 ): Promise<{ deletedProductsCount: number }> {
-  const db = getDb();
-  return transaction(db, () => {
-    if (!getCategoryRow(categoryId)) throw new Error("Category not found.");
-    const { n } = db
-      .prepare("SELECT COUNT(*) AS n FROM products WHERE category_id = ?")
-      .get(categoryId) as { n: number };
-    db.prepare("DELETE FROM categories WHERE id = ?").run(categoryId); // cascades to products
-    return { deletedProductsCount: n };
-  });
+  const sql = await db();
+  const [countRows, deleted] = await sql.transaction([
+    sql`SELECT COUNT(*)::int AS n FROM products WHERE category_id = ${categoryId}`,
+    sql`DELETE FROM categories WHERE id = ${categoryId} RETURNING id`, // cascades to products
+  ]);
+  if ((deleted as unknown[]).length === 0) throw new Error("Category not found.");
+  return { deletedProductsCount: (countRows as { n: number }[])[0].n };
 }
 
 export async function addProduct(input: {
@@ -208,7 +200,7 @@ export async function addProduct(input: {
   if (!trimmedName) throw new Error("Product name is required.");
   const price = Number(input.price);
   if (!Number.isFinite(price) || price <= 0) throw new Error("Price must be greater than zero.");
-  if (!getCategoryRow(input.categoryId)) throw new Error("Please select a valid category.");
+  if (!(await getCategoryRow(input.categoryId))) throw new Error("Please select a valid category.");
 
   const product: Product = {
     id: `prod-${randomUUID().slice(0, 8)}`,
@@ -221,15 +213,11 @@ export async function addProduct(input: {
     isPopular: Boolean(input.isPopular),
   };
 
-  getDb()
-    .prepare(
-      `INSERT INTO products (id, name, description, price, image, category_id, discount_percent, is_popular)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      product.id, product.name, product.description, product.price, product.image,
-      product.categoryId, product.discountPercent, product.isPopular ? 1 : 0
-    );
+  const sql = await db();
+  await sql`
+    INSERT INTO products (id, name, description, price, image, category_id, discount_percent, is_popular)
+    VALUES (${product.id}, ${product.name}, ${product.description}, ${product.price}, ${product.image},
+            ${product.categoryId}, ${product.discountPercent}, ${product.isPopular})`;
   return product;
 }
 
@@ -242,11 +230,11 @@ export async function updateProduct(
     >
   >
 ): Promise<Product> {
-  const existingRow = getProductRow(productId);
+  const existingRow = await getProductRow(productId);
   if (!existingRow) throw new Error("Product not found.");
   const existing = toProduct(existingRow);
 
-  if (patch.categoryId !== undefined && !getCategoryRow(patch.categoryId)) {
+  if (patch.categoryId !== undefined && !(await getCategoryRow(patch.categoryId))) {
     throw new Error("Target category does not exist.");
   }
   if (patch.price !== undefined) {
@@ -269,29 +257,28 @@ export async function updateProduct(
     isPopular: patch.isPopular !== undefined ? Boolean(patch.isPopular) : existing.isPopular,
   };
 
-  getDb()
-    .prepare(
-      `UPDATE products
-         SET name = ?, description = ?, price = ?, image = ?, category_id = ?, discount_percent = ?, is_popular = ?
-       WHERE id = ?`
-    )
-    .run(
-      updated.name, updated.description, updated.price, updated.image, updated.categoryId,
-      updated.discountPercent, updated.isPopular ? 1 : 0, productId
-    );
+  const sql = await db();
+  await sql`
+    UPDATE products
+       SET name = ${updated.name}, description = ${updated.description}, price = ${updated.price},
+           image = ${updated.image}, category_id = ${updated.categoryId},
+           discount_percent = ${updated.discountPercent}, is_popular = ${updated.isPopular}
+     WHERE id = ${productId}`;
   return updated;
 }
 
 export async function deleteProduct(productId: string): Promise<void> {
-  const result = getDb().prepare("DELETE FROM products WHERE id = ?").run(productId);
-  if (result.changes === 0) throw new Error("Product not found.");
+  const sql = await db();
+  const rows = await sql`DELETE FROM products WHERE id = ${productId} RETURNING id`;
+  if (rows.length === 0) throw new Error("Product not found.");
 }
 
 export async function resetStoreToSeed(): Promise<StoreData> {
-  const db = getDb();
-  transaction(db, () => {
-    db.exec("DELETE FROM products; DELETE FROM categories;");
-    insertStoreData(db, SEED_DATA);
-  });
+  const sql = await db();
+  await sql.transaction([
+    sql`DELETE FROM products`,
+    sql`DELETE FROM categories`,
+    ...menuInsertQueries(sql, SEED_DATA),
+  ]);
   return structuredClone(SEED_DATA);
 }

@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
-import { getStoreData } from "@/lib/store";
+import { Container } from "@/components/container";
 import { MenuCatalog } from "@/components/menu-catalog";
+import { Eyebrow } from "@/components/ui";
+import { getStoreData } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Menu by Category | Griddle",
+  title: "Menu | Griddle",
   description:
-    "Explore Griddle's full menu organized by category — burgers, fries, artisan pizza, crispy chicken, drinks, and desserts.",
+    "The full Griddle menu — smash burgers, loaded fries, stone-baked pizza, crispy chicken, drinks and desserts.",
 };
 
 export default async function MenuPage({
@@ -21,33 +23,28 @@ export default async function MenuPage({
   ]);
 
   const initialCategorySlug =
-    typeof resolvedParams.category === "string"
-      ? resolvedParams.category
-      : "all";
+    typeof resolvedParams.category === "string" ? resolvedParams.category : "all";
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] px-4 py-12 sm:px-8 lg:px-12 lg:py-16">
-      <div className="mb-10 max-w-3xl">
-        <div className="flex items-center gap-3">
-          <span className="text-xs font-bold tracking-[0.22em] uppercase text-[#f2741f]">
-            Freshly Made To Order
-          </span>
-          <span aria-hidden="true" className="h-px w-20 bg-[#2d2d36]" />
-        </div>
-        <h1 className="mt-2.5 text-5xl font-extrabold tracking-tight text-white sm:text-6xl">
-          Explore Our <span className="text-[#f2741f]">Menu</span>
-        </h1>
-        <p className="mt-4 text-lg text-[#a4a4b0]">
-          Browse every dish organized by category. Active category-wide and
-          product-specific reductions are applied automatically!
-        </p>
-      </div>
+    <>
+      <section className="border-b border-line">
+        <Container className="hero-in pt-16 pb-14 sm:pt-24 sm:pb-20">
+          <Eyebrow>The full menu</Eyebrow>
+          <h1 className="mt-6 max-w-4xl text-5xl leading-[0.98] font-extrabold sm:text-7xl">
+            Everything on the <span className="text-brand">griddle</span>.
+          </h1>
+          <p className="mt-6 max-w-xl text-lg leading-relaxed text-zinc-400">
+            From a quick bite to a full feast — every dish, every price.
+            Weekly deals are applied automatically.
+          </p>
+        </Container>
+      </section>
 
       <MenuCatalog
         categories={categories}
         products={products}
         initialCategorySlug={initialCategorySlug}
       />
-    </div>
+    </>
   );
 }
