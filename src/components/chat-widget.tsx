@@ -21,7 +21,7 @@ function linkify(text: string): ReactNode[] {
         href={part}
         target="_blank"
         rel="noopener noreferrer"
-        className="break-all text-brand underline underline-offset-2 hover:text-brand-bright"
+        className="break-words text-brand underline underline-offset-2 hover:text-brand-bright"
       >
         {part.includes("google.com/maps") ? "Open in Google Maps" : part}
       </a>

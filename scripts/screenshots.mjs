@@ -168,13 +168,32 @@ async function shot(file, { clipSelector, fullPage = false, format = "webp" } = 
 async function click(selectorOrText) {
   const ok = await evaluate(`(() => {
     const q = ${JSON.stringify(selectorOrText)};
-    const el = document.querySelector(q) ??
-      [...document.querySelectorAll("button, a")].find((b) => b.textContent.trim() === q);
+    let el = null;
+    try { el = document.querySelector(q); } catch { /* not a CSS selector: match by text */ }
+    el ??= [...document.querySelectorAll("button, a")].find((b) => b.textContent.trim() === q);
     el?.click();
     return Boolean(el);
   })()`);
   if (!ok) throw new Error(`Nothing to click for: ${selectorOrText}`);
   await sleep(900);
+}
+
+/** Waits until the chat's streamed answer has stopped changing for 3s (max ~60s). */
+async function waitForChatReply() {
+  const lastReply = `(() => {
+    const bubbles = document.querySelectorAll('[role="dialog"] [aria-live] > div');
+    return bubbles[bubbles.length - 1]?.textContent ?? "";
+  })()`;
+  let previous = "";
+  let stableFor = 0;
+  for (let i = 0; i < 60; i++) {
+    await sleep(1000);
+    const text = await evaluate(lastReply);
+    stableFor = text && text === previous ? stableFor + 1 : 0;
+    if (stableFor >= 3) return;
+    previous = text;
+  }
+  console.warn("• Chat reply did not finish in time");
 }
 
 /* ---------- Admin session ---------- */
@@ -240,17 +259,35 @@ try {
     console.warn("• Skipped admin screens (set ADMIN_USERNAME / ADMIN_PASSWORD in .env.local)");
   }
 
-  // Device cover shots (PNG, for mockups)
+  // Device cover shots (PNG, for mockups) — each device shows a different part of the site
   await send("Network.clearBrowserCookies");
-  for (const [name, vp] of [
-    ["laptop.png", { width: 1440, height: 900, scale: 2 }],
-    ["tablet.png", { width: 834, height: 1194, scale: 2, mobile: true }],
-    ["phone.png", { width: 390, height: 844, scale: 3, mobile: true }],
-  ]) {
-    await setViewport(vp);
-    await goto("/");
-    await shot(path.join(COVER_DIR, name), { format: "png" });
+
+  // Laptop: home page hero
+  await setViewport({ width: 1440, height: 900, scale: 2 });
+  await goto("/");
+  await shot(path.join(COVER_DIR, "laptop.png"), { format: "png" });
+
+  // Tablet: the menu catalog
+  await setViewport({ width: 834, height: 1194, scale: 2, mobile: true });
+  await goto("/menu");
+  await shot(path.join(COVER_DIR, "tablet.png"), { format: "png" });
+
+  // Phone: the chat assistant answering a question (needs OPENROUTER_API_KEY)
+  await setViewport({ width: 390, height: 844, scale: 3, mobile: true });
+  await goto("/menu");
+  // Wait for React to hydrate the chat button before clicking it.
+  for (let i = 0; i < 40; i++) {
+    const hydrated = await evaluate(`(() => {
+      const btn = document.querySelector('button[aria-label="Open chat"]');
+      return Boolean(btn && Object.keys(btn).some((k) => k.startsWith("__reactProps")));
+    })()`);
+    if (hydrated) break;
+    await sleep(250);
   }
+  await click('button[aria-label="Open chat"]');
+  await click("Where are you located?");
+  await waitForChatReply();
+  await shot(path.join(COVER_DIR, "phone.png"), { format: "png" });
 } finally {
   ws.close();
   chrome.kill();
